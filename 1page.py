@@ -20,11 +20,11 @@ client = MathpixClient(app_id=APP_ID, app_key=APP_KEY)
 
 # ---------- 2. CONFIG ----------
 # path to the PDF you want to convert
-PDF_PATH = Path("/home/risad/projects/1page/ch1.pdf")
+PDF_PATH = Path("/home/risad/projects/1page/10ms1page.pdf")
 
 # where to put the resulting JSON
 OUTPUT_DIR = PDF_PATH.parent
-TIMEOUT_SEC = 300  # 5 minutes should be enough for 1 page
+TIMEOUT_SEC = 30  # 5 minutes should be enough for 1 page
 
 # Define assets directory
 ASSETS_DIR = OUTPUT_DIR / f"{PDF_PATH.stem}_assets"
@@ -36,7 +36,7 @@ try:
     
     pdf_job = client.pdf_new(
         file_path=str(PDF_PATH),  # local file
-        convert_to_md=False,  # We want JSON, not markdown
+        convert_to_md=True,  # We want JSON, not markdown
     )
     
     print(f"🔄 PDF job created. Waiting for completion...")
@@ -47,93 +47,84 @@ except Exception as e:
     print(f"❌ Error processing PDF: {e}")
     exit(1)
 
-# ---------- 4. SAVE JSON ----------
-json_path = OUTPUT_DIR / f"{PDF_PATH.stem}.json"
+# ---------- 4. SAVE MARKDOWN ----------
+md_path = OUTPUT_DIR / f"{PDF_PATH.stem}.md"
 
-# Get the JSON data using available methods
+# Get the Markdown data using available methods
 try:
-    # Try the json_result attribute first
-    if hasattr(pdf_job, 'json_result') and pdf_job.json_result:
-        json_data = pdf_job.json_result
-        print("✅ Using json_result attribute")
-    elif hasattr(pdf_job, 'to_lines_json'):
-        json_data = pdf_job.to_lines_json()
-        print("✅ Using to_lines_json method")
-    elif hasattr(pdf_job, 'to_lines_mmd_json'):
-        json_data = pdf_job.to_lines_mmd_json()
-        print("✅ Using to_lines_mmd_json method")
+    # Try different approaches to get markdown content
+    if hasattr(pdf_job, 'to_md_text'):
+        md_data = pdf_job.to_md_text()
+        print("✅ Using to_md_text method")
+    elif hasattr(pdf_job, 'to_mmd_text'):
+        md_data = pdf_job.to_mmd_text()
+        print("✅ Using to_mmd_text method")
     else:
-        raise AttributeError("No JSON method found")
+        raise AttributeError("No Markdown method found")
     
-    # Save JSON with proper formatting
-    if isinstance(json_data, str):
-        # If it's already a JSON string, parse it first
-        json_data = json.loads(json_data)
+    # Save Markdown content
+    if not isinstance(md_data, str):
+        # If it's not a string, convert it
+        md_data = str(md_data)
     
-    with open(json_path, 'w', encoding='utf-8') as f:
-        json.dump(json_data, f, ensure_ascii=False, indent=2)
+    with open(md_path, 'w', encoding='utf-8') as f:
+        f.write(md_data)
     
-    print(f"✅ JSON saved → {json_path}")
+    print(f"✅ Markdown saved → {md_path}")
     
 except Exception as e:
-    print(f"❌ Error with JSON methods: {e}")
-    print("🔄 Trying to_lines_json_file method...")
+    print(f"❌ Error with Markdown methods: {e}")
+    print("🔄 Trying to_md_file method...")
     try:
         # Try saving directly to file
-        pdf_job.to_lines_json_file(str(json_path))
-        print(f"✅ JSON saved directly → {json_path}")
+        pdf_job.to_md_file(str(md_path))
+        print(f"✅ Markdown saved directly → {md_path}")
         
-        # Load it back to get the data for image extraction
-        with open(json_path, 'r', encoding='utf-8') as f:
-            json_data = json.load(f)
+        # Read it back to get the data for image extraction
+        with open(md_path, 'r', encoding='utf-8') as f:
+            md_data = f.read()
             
     except Exception as e2:
-        print(f"❌ All JSON methods failed: {e2}")
-        exit(1)
+        print(f"❌ Trying to_mmd_file method...")
+        try:
+            pdf_job.to_mmd_file(str(md_path))
+            print(f"✅ MMD Markdown saved directly → {md_path}")
+            
+            # Read it back to get the data for image extraction
+            with open(md_path, 'r', encoding='utf-8') as f:
+                md_data = f.read()
+                
+        except Exception as e3:
+            print(f"❌ All Markdown methods failed: {e3}")
+            exit(1)
 
 # ---------- 5. EXTRACT AND DOWNLOAD IMAGES ----------
-def extract_images_from_json(json_data, assets_dir):
-    """Extract image URLs from JSON data and download them"""
+def extract_images_from_markdown(md_data, assets_dir):
+    """Extract image URLs from Markdown data and download them"""
     # Create assets directory
     assets_dir.mkdir(exist_ok=True)
     
     downloaded_count = 0
     image_urls = set()  # Use set to avoid duplicates
     
-    def find_images_recursive(obj):
-        """Recursively find image URLs in JSON structure"""
-        if isinstance(obj, dict):
-            # Look for any field containing mathpix CDN URLs
-            for key, value in obj.items():
-                if isinstance(value, str):
-                    # Extract URLs from markdown image format: ![](URL)
-                    if '![](https://cdn.mathpix.com' in value:
-                        # Extract URL from markdown format
-                        import re
-                        urls = re.findall(r'!\[\]\((https://cdn\.mathpix\.com[^)]+)\)', value)
-                        for url in urls:
-                            image_urls.add(url)
-                    # Also check for plain URLs
-                    elif 'cdn.mathpix.com' in value:
-                        image_urls.add(value)
-                elif isinstance(value, (dict, list)):
-                    find_images_recursive(value)
-        elif isinstance(obj, list):
-            for item in obj:
-                find_images_recursive(item)
-        elif isinstance(obj, str):
-            # Handle strings that might contain markdown images
-            if '![](https://cdn.mathpix.com' in obj:
-                import re
-                urls = re.findall(r'!\[\]\((https://cdn\.mathpix\.com[^)]+)\)', obj)
-                for url in urls:
-                    image_urls.add(url)
-            elif 'cdn.mathpix.com' in obj:
-                image_urls.add(obj)
+    def find_images_in_markdown(text):
+        """Find image URLs in Markdown text"""
+        # Extract URLs from markdown image format: ![](URL) or ![alt](URL)
+        if '![' in text and 'cdn.mathpix.com' in text:
+            # Extract URL from markdown format
+            urls = re.findall(r'!\[[^\]]*\]\((https://cdn\.mathpix\.com[^)]+)\)', text)
+            for url in urls:
+                image_urls.add(url)
+        # Also check for plain URLs
+        if 'cdn.mathpix.com' in text:
+            # Find standalone URLs
+            urls = re.findall(r'(https://cdn\.mathpix\.com\S+)', text)
+            for url in urls:
+                image_urls.add(url)
     
-    # Search for images in the JSON
-    print("🔍 Scanning JSON for Mathpix CDN URLs...")
-    find_images_recursive(json_data)
+    # Search for images in the Markdown
+    print("🔍 Scanning Markdown for Mathpix CDN URLs...")
+    find_images_in_markdown(md_data)
     
     print(f"📋 Found {len(image_urls)} unique image URLs")
     
@@ -164,20 +155,20 @@ def extract_images_from_json(json_data, assets_dir):
     
     return downloaded_count
 
-# Download images from the JSON data
-print(f"\n📥 Searching for images in JSON data...")
-dl_count = extract_images_from_json(json_data, ASSETS_DIR)
+# Download images from the Markdown data
+print(f"\n📥 Searching for images in Markdown data...")
+dl_count = extract_images_from_markdown(md_data, ASSETS_DIR)
 
 if dl_count > 0:
     print(f"✅ {dl_count} image(s) saved → {ASSETS_DIR}")
 else:
-    print("ℹ️  No images found in the JSON data")
+    print("ℹ️  No images found in the Markdown data")
 
 # ---------- 6. SUMMARY ----------
 print(f"\n📊 Processing Summary:")
 print(f"   📄 Source: {PDF_PATH.name}")
-print(f"   📝 JSON: {json_path.name}")
+print(f"   📝 Markdown: {md_path.name}")
 print(f"   🖼️  Images: {dl_count}")
 print(f"   📁 Assets folder: {ASSETS_DIR.name}")
 
-print("\n✅ JSON extraction completed successfully!")
+print("\n✅ Markdown extraction completed successfully!")
